@@ -1,9 +1,11 @@
 import queue
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fake_firmware import BOOT_LOG, HEADER_C5C6, c5c6_line
 from main import Stats, consume, ingest
 from parser import DropReason
+from reader import LineFramer
 
 NOW = datetime(2026, 10, 29, 12, 0, tzinfo=timezone.utc)
 
@@ -56,6 +58,19 @@ def test_ingest_queues_records_and_counts_lines():
     assert stats.parsed == 2
     assert stats.other_lines == len(BOOT_LOG) + 1
     assert sum(stats.dropped.values()) == 0
+
+
+def test_ingest_legacy_receiver_stream():
+    sample = (Path(__file__).parent / "data" / "esp_csi_legacy.txt").read_bytes().strip()
+    stream = b"boot message\r\n" + sample + b"\r\n"
+    framer = LineFramer()
+    lines = framer.feed(stream[:100]) + framer.feed(stream[100:])
+    stats, records = run_ingest(lines)
+    assert stats.parsed == 1
+    assert stats.other_lines == 1
+    assert sum(stats.dropped.values()) == 0
+    assert records[0].seq == 0
+    assert len(records[0].csi) == 128
 
 
 def test_ingest_counts_each_drop_reason():

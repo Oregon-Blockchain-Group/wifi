@@ -3,3 +3,9 @@ __pycache__/
 .pytest_cache/
 
 *.DS_Store
+
+# ESP-IDF project-local build output and generated configuration
+firmware/**/build/
+firmware/**/managed_components/
+firmware/**/sdkconfig
+firmware/**/sdkconfig.old
