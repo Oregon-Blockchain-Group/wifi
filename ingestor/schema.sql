@@ -47,8 +47,8 @@ CREATE TABLE public.capture_streams (
 -- One row per valid CSI record. All documented fields in both CSV layouts.
 -- id (legacy) and seq (modern) are normalized to packet_counter.
 -- mac is the SENDER address, not a unique receiver ID.
--- data: signed int8 bytes packed two's-complement, imaginary then real.
--- Python: bytes(v & 0xff for v in values), after validating -128 <= v <= 127.
+-- data: values as printed by the firmware, imaginary then real. smallint, not bytea:
+-- gain compensation (on by default for the S3 receiver) prints int16 values.
 -- Preserve zero values and invalid first word; do not trim or normalize.
 CREATE TABLE public.csi_samples (
     sample_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -82,10 +82,10 @@ CREATE TABLE public.csi_samples (
     ant integer,
     sig_len integer NOT NULL CHECK (sig_len >= 0),
     rx_format integer NOT NULL,
-    len integer NOT NULL CHECK (len > 0 AND len % 2 = 0),
+    len integer NOT NULL CHECK (len > 0), -- C5/C61 LLTF can print an odd count
     first_word smallint NOT NULL CHECK (first_word IN (0,1)),
-    data bytea NOT NULL,
-    CHECK (octet_length(data) = len),
+    data smallint[] NOT NULL CHECK (array_ndims(data) = 1 AND array_position(data, NULL) IS NULL),
+    CHECK (cardinality(data) = len),
     CHECK ((csv_layout = 25 AND sig_mode IS NOT NULL AND mcs IS NOT NULL
         AND bandwidth IS NOT NULL AND smoothing IS NOT NULL AND not_sounding IS NOT NULL
         AND aggregation IS NOT NULL AND stbc IS NOT NULL AND fec_coding IS NOT NULL
@@ -121,20 +121,11 @@ CREATE TABLE public.ingestion_stats (
 );
 CREATE INDEX ingestion_stats_stream_time_idx ON public.ingestion_stats(stream_id, interval_start);
 
-COMMENT ON COLUMN public.csi_samples.data IS 'Original signed int8 CSI values packed as bytes, imaginary then real; no filtering.';
+COMMENT ON COLUMN public.csi_samples.data IS 'CSI values as printed by the firmware (int16, may be gain-compensated), imaginary then real; no filtering.';
 COMMENT ON COLUMN public.csi_samples.local_timestamp IS 'Receiver uint32 microsecond counter; wraps and resets.';
 COMMENT ON COLUMN public.csi_samples.received_at IS 'Host serial-read time, not database upload time or synchronized RF arrival time.';
 COMMENT ON COLUMN public.csi_samples.packet_counter IS 'Firmware id (25-column) or seq (15-column); not globally unique.';
-COMMENT ON COLUMN public.csi_samples.first_word IS '1 indicates first four CSI bytes invalid; bytes retained.';
-
--- Decode a stored row on demand without storing a second copy of CSI.
-CREATE FUNCTION public.csi_signed_values(payload bytea)
-RETURNS smallint[] LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
-    SELECT ARRAY(SELECT (CASE WHEN b >= 128 THEN b - 256 ELSE b END)::smallint
-      FROM (SELECT i, get_byte(payload,i) AS b
-            FROM generate_series(0,octet_length(payload)-1) AS g(i)) AS bytes
-      ORDER BY i);
-$$;
+COMMENT ON COLUMN public.csi_samples.first_word IS '1 indicates first four CSI bytes invalid; values retained.';
 
 -- Cloud deployments with public API access must explicitly authorize access.
 -- Table owner / authorized direct SQL backend can ingest; no public API policies.
@@ -152,11 +143,11 @@ COMMIT;
 -- Uploader contract:
 -- 1. Create device, session, stream rows and obtain their IDs with RETURNING.
 -- 2. Parse CSV by documented header; map id/seq to packet_counter; count to csv_layout.
--- 3. Validate signed int8 values and length, pack data, assign UUID and received_at.
+-- 3. Validate signed int16 values and length, assign UUID and received_at.
 -- 4. Batch parameterized INSERTs with ON CONFLICT (ingest_id) DO NOTHING.
 -- 5. Retain same UUID on retries; commit before acknowledging success.
 -- 6. Record monitoring deltas separately; do not infer sequence gaps across resets.
 -- Example inspection (run separately):
--- SELECT sample_id, received_at, rssi, len, octet_length(data) FROM public.csi_samples ORDER BY sample_id DESC LIMIT 10;
--- SELECT public.csi_signed_values(data) FROM public.csi_samples LIMIT 1;
+-- SELECT sample_id, received_at, rssi, len, cardinality(data) FROM public.csi_samples ORDER BY sample_id DESC LIMIT 10;
+-- SELECT data FROM public.csi_samples LIMIT 1;
 -- SELECT pg_total_relation_size('public.csi_samples');

@@ -105,7 +105,7 @@ There is no checksum, so these checks are the only protection against corrupted 
 
 Text takes more space than the binary estimate in the data ingestion doc. A line with 128 CSI values is roughly 450–600 bytes, and at the sender's default of 100 packets per second that's about 50–60 KB/s over serial. The link at 921600 baud carries about 92 KB/s, so there's headroom for 128 values but not much for 384. If longer CSI arrays or higher packet rates are needed, lower the send frequency or raise the baud rate.
 
-The text format only applies on the serial link. Once parsed, a record with 128 CSI values packed as 1-byte integers is close to the 152 bytes per record estimated in the data ingestion doc. Note that the sender default is 100 packets/second, double the 50 used in that estimate.
+The text format only applies on the serial link. The storage size depends on the chosen representation; compensated values should not be assumed to fit in signed bytes. Note that the sender default is 100 packets/second, double the 50 used in the original estimate.
 
 ## Upload
 
@@ -115,7 +115,7 @@ At 100 records per second, uploading one row at a time would mean 100 round trip
 - Insert each batch in a single statement.
 - Hold failed batches in memory (or on local disk) and retry them, so a dropped connection doesn't lose data.
 
-Each record maps to one row, with one column per metadata field. The CSI array can be stored as a `smallint[]` column, or packed into `bytea` to save space.
+Each record maps to one row, with one column per metadata field. The CSI array is stored as a `smallint[]` column, because gain-compensated values can exceed one byte. See `ingestor/schema.sql`.
 
 ## Error Handling and Monitoring
 
