@@ -17,6 +17,7 @@ The code in `ingestor/` is split into these parts:
 | `reader.py` | Opens the serial connection to the receiver ESP and yields lines of text. Reconnects if the port drops out. |
 | `parser.py` | Picks out the CSI lines, validates them, and turns each one into a structured CSI record. |
 | `uploader.py` | Batches parsed records and inserts them into Postgres. Not written yet. |
+| `schema.sql` | Postgres schema the uploader will write to. Run once on a fresh database. |
 | `main.py` | Entry point. Connects the other parts and logs stats. |
 
 The parser should not depend on the serial port. It should take lines in and give records out, so it can be tested against saved captures without the hardware plugged in.
