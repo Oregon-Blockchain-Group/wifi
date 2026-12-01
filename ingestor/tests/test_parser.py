@@ -1,3 +1,4 @@
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -70,6 +71,14 @@ def test_readme_legacy_line():
 ])
 def test_columns_match_firmware_header(header, columns):
     assert header.replace("type,id,", "type,seq,").split(",") == columns
+
+
+def test_imported_s3_firmware_header_matches_parser():
+    firmware = DATA.parent.parent.parent / "firmware" / "csi_recv" / "main" / "app_main.c"
+    source = firmware.read_text(encoding="utf-8")
+    match = re.search(r'ets_printf\("(type,id,[^"]+)\\n"\);', source)
+    assert match is not None
+    assert match.group(1).replace("type,id,", "type,seq,").split(",") == COLUMNS_LEGACY
 
 
 # Lines that aren't CSI records

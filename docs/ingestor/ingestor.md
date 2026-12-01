@@ -44,7 +44,7 @@ The uploader's database tests run only when `TEST_DATABASE_URL` points at a Post
 
 ## Receiver Output
 
-We're using the `csi_send` and `csi_recv` firmware from Espressif's [esp-csi](https://github.com/espressif/esp-csi) `examples/get-started`. The sender broadcasts small ESP-NOW packets (100 per second by default), each containing an incrementing counter. The receiver computes CSI for every packet it gets from the sender and prints one line of text to serial for each one. The serial connection runs at 921600 baud.
+We're using the `csi_send` and `csi_recv` firmware from Espressif's [esp-csi](https://github.com/espressif/esp-csi) `examples/get-started`; see [firmware setup](../../firmware/README.md) for the imported revision and build instructions. The sender broadcasts small ESP-NOW packets (100 per second by default), each containing an incrementing counter. The receiver captures CSI and prints one line of text to serial for each matching packet. The serial connection runs at 921600 baud.
 
 The output is plain text, not binary. Each CSI record is one CSV line starting with `CSI_DATA`, and the CSI values are a quoted, JSON-style array at the end:
 
@@ -90,7 +90,7 @@ The fields that matter most to us:
 
 ### CSI Values
 
-`data` is a list of signed integers. Each subcarrier takes two values, with the imaginary part first: `[imag₁, real₁, imag₂, real₂, ...]`. So the number of subcarriers is `len / 2`.
+`data` is a list of signed integers. Each complex value takes two integers, with the imaginary part first: `[imag₁, real₁, imag₂, real₂, ...]`. On ESP32-S3, the example applies gain compensation before printing; these are not necessarily the unmodified driver buffer values. Multiple training fields can be present, so `len / 2` is not necessarily the number of distinct subcarriers.
 
 `len` is not fixed. It depends on the chip, the bandwidth (20 or 40 MHz) and which training fields the firmware is set to capture (LLTF, HT-LTF, STBC-HT-LTF). Espressif's examples show lengths of 128, 256 and 384, among others. Some values are always zero, such as the guard subcarriers at the edges of the band and the null subcarrier in the middle. The ingestor should store the array as-is and leave cleanup to later processing.
 
@@ -138,10 +138,10 @@ This doesn't solve missing or corrupted data, but it makes it visible, which the
 
 ## Open Questions
 
-- **Chip:** which ESP chip are we using for the receiver? That decides which column set we get. Espressif recommends the C5 or C6 and an external antenna.
-- **Firmware changes:** do we run the esp-csi examples unmodified, or change them? For example, we could switch to a compact binary output if serial bandwidth becomes a problem.
+- **Hardware validation:** do the stock examples produce stable, parseable CSI on our ESP32-S3 boards at the default rate?
+- **Firmware changes:** should we change the stock examples after measuring throughput or data quality? For example, we could switch to a compact binary output if serial bandwidth becomes a problem.
 - **CSI configuration:** which training fields and bandwidth should we capture? This determines `len`.
-- **Gain control:** the receiver example can lock the receiver gain (`CONFIG_GAIN_CONTROL` / `CONFIG_FORCE_GAIN`) so amplitudes are comparable over time. Should we enable it?
+- **Gain control:** the S3 receiver applies compensation by default, but forced gain is disabled. Are compensated values sufficient, or do we need unmodified CSI or forced gain?
 - **Session tracking:** should rows carry a session or device ID so separate recording runs can be told apart?
 - **Timestamps:** since `local_timestamp` wraps around and resets, should the ingestor also store the Pi's wall-clock time when it reads each line?
 - **Schema:** the final column list depends on Kevin's architecture plan.
