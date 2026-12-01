@@ -1,6 +1,7 @@
 # Entry point: wires the serial reader and parser to a sink, and logs stats as it runs
 import argparse
 import logging
+import os
 import queue
 import signal
 import threading
@@ -93,10 +94,16 @@ def consume(
 
 
 def discard(record: CsiRecord) -> None:
-    """Placeholder sink until uploader.py exists."""
+    """Sink for --no-db runs."""
 
 
-def run(port: str, baudrate: int, stats_interval: float, sink: Callable[[CsiRecord], None] = discard) -> int:
+def run(
+    port: str,
+    baudrate: int,
+    stats_interval: float,
+    sink: Callable[[CsiRecord], None] = discard,
+    sink_summary: Callable[[], str] | None = None,
+) -> int:
     stats = Stats()
     stop = threading.Event()
     records: queue.Queue[CsiRecord | None] = queue.Queue(maxsize=QUEUE_SIZE)
@@ -121,7 +128,8 @@ def run(port: str, baudrate: int, stats_interval: float, sink: Callable[[CsiReco
 
     # Logging from here, not the reader thread, keeps stats coming while the port is down
     while not stop.wait(stats_interval):
-        log.info("%s queue_depth=%d", stats.summary(), records.qsize())
+        extra = f" {sink_summary()}" if sink_summary else ""
+        log.info("%s queue_depth=%d%s", stats.summary(), records.qsize(), extra)
 
     reader_thread.join()
     records.put(None)  # the sink thread drains everything queued ahead of this, then exits
@@ -130,21 +138,85 @@ def run(port: str, baudrate: int, stats_interval: float, sink: Callable[[CsiReco
     return 1 if crashed.is_set() else 0
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Read CSI records from a receiver ESP's serial port.")
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Read CSI records from a receiver ESP's serial port and upload them to Postgres.",
+        epilog="The database URL is read from the DATABASE_URL environment variable, so the "
+               "password doesn't end up in shell history or the process list.",
+    )
     parser.add_argument("port", help="serial port, e.g. /dev/ttyUSB0")
     parser.add_argument("--baud", type=int, default=DEFAULT_BAUD, help="default: %(default)s")
     parser.add_argument("--stats-interval", type=float, default=STATS_INTERVAL_S,
                         help="seconds between stats log lines, default: %(default)s")
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="also log every non-CSI and dropped line")
+    parser.add_argument("--no-db", action="store_true",
+                        help="parse and log stats only, without uploading (for bench testing)")
+
+    devices = parser.add_argument_group("devices")
+    devices.add_argument("--receiver", metavar="NAME", help="receiver device name (required with a database)")
+    devices.add_argument("--receiver-chip", metavar="MODEL",
+                         help="receiver chip, e.g. ESP32-S3; needed the first time a device is used")
+    devices.add_argument("--transmitter", metavar="NAME", help="transmitter device name")
+    devices.add_argument("--transmitter-chip", metavar="MODEL", help="as --receiver-chip, for the transmitter")
+
+    session = parser.add_argument_group("session (one of --session or --session-id is required with a database)")
+    which = session.add_mutually_exclusive_group()
+    which.add_argument("--session", metavar="NAME", help="start a new recording session with this name")
+    which.add_argument("--session-id", type=int, metavar="ID",
+                       help="add this stream to an existing session, e.g. a second receiver or a restart")
+    session.add_argument("--location", help="where the recording is happening (new sessions only)")
+    session.add_argument("--notes", help="free-text notes (new sessions only)")
+
+    stream = parser.add_argument_group("capture settings (recorded with the stream, all optional)")
+    stream.add_argument("--firmware-version")
+    stream.add_argument("--channel", type=int, help="configured Wi-Fi channel")
+    stream.add_argument("--bandwidth", type=int, choices=(20, 40), help="configured bandwidth in MHz")
+    stream.add_argument("--packet-rate", type=float, metavar="HZ", help="sender's configured packets per second")
+    stream.add_argument("--network", metavar="LABEL", help="which Wi-Fi network/setup was used")
+    return parser
+
+
+def main() -> int:
+    parser = build_arg_parser()
     args = parser.parse_args()
 
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    return run(args.port, args.baud, args.stats_interval)
+    if args.no_db:
+        return run(args.port, args.baud, args.stats_interval)
+
+    url = os.environ.get("DATABASE_URL")
+    if not url:
+        parser.error("set DATABASE_URL, or pass --no-db to run without uploading")
+    if not args.receiver:
+        parser.error("--receiver is required when uploading")
+    if args.session is None and args.session_id is None:
+        parser.error("pass --session NAME to start a session, or --session-id ID to join one")
+
+    # Imported here so --no-db works without psycopg installed
+    from uploader import SetupError, StreamConfig, Uploader
+
+    cfg = StreamConfig(
+        receiver=args.receiver, receiver_chip=args.receiver_chip,
+        transmitter=args.transmitter, transmitter_chip=args.transmitter_chip,
+        session_name=args.session, session_id=args.session_id,
+        location=args.location, notes=args.notes,
+        serial_port=args.port, baud_rate=args.baud, firmware_version=args.firmware_version,
+        channel=args.channel, bandwidth_mhz=args.bandwidth, packet_rate_hz=args.packet_rate,
+        network=args.network,
+    )
+    try:
+        uploader = Uploader.start(url, cfg)
+    except SetupError as e:
+        log.error("%s", e)
+        return 1
+    try:
+        return run(args.port, args.baud, args.stats_interval, sink=uploader, sink_summary=uploader.summary)
+    finally:
+        uploader.close()
 
 
 if __name__ == "__main__":

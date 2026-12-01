@@ -16,13 +16,13 @@ The code in `ingestor/` is split into these parts:
 | --- | --- |
 | `reader.py` | Opens the serial connection to the receiver ESP and yields lines of text. Reconnects if the port drops out. |
 | `parser.py` | Picks out the CSI lines, validates them, and turns each one into a structured CSI record. |
-| `uploader.py` | Batches parsed records and inserts them into Postgres. Not written yet. |
-| `schema.sql` | Postgres schema the uploader will write to. Run once on a fresh database. |
+| `uploader.py` | Batches parsed records and inserts them into Postgres, holding and retrying batches while the database is unreachable. |
+| `schema.sql` | Postgres schema the uploader writes to. Run once on a fresh database. |
 | `main.py` | Entry point. Connects the other parts and logs stats. |
 
 The parser should not depend on the serial port. It should take lines in and give records out, so it can be tested against saved captures without the hardware plugged in.
 
-`main.py` runs two threads with a bounded queue between them. One reads and parses, and the other passes records to the uploader. The reader never blocks on the queue: if it fills up, records are dropped and counted, so a slow database can't stall the serial read. Until the uploader exists, records are discarded after being counted.
+`main.py` runs two threads with a bounded queue between them. One reads and parses, and the other passes records to the uploader. The reader never blocks on the queue: if it fills up, records are dropped and counted, so a slow database can't stall the serial read. With `--no-db`, records are discarded after being counted.
 
 ## Running
 
@@ -30,10 +30,17 @@ From `ingestor/`:
 
 ```
 pip install -r requirements.txt
-python main.py /dev/ttyUSB0
+export DATABASE_URL=postgresql://...
+python main.py /dev/ttyUSB0 --receiver rx-1 --receiver-chip ESP32-S3 --session "first test"
 ```
 
+The database URL is read from `DATABASE_URL` rather than a flag, so the password stays out of shell history. `--receiver` names the receiver device; `--receiver-chip` is only needed the first time a device name is used. `--session NAME` starts a new recording session, and `--session-id ID` adds this run to an existing one (for a second receiver or a restart). `--transmitter`, `--location`, `--notes`, `--channel`, `--bandwidth`, `--packet-rate`, `--firmware-version` and `--network` are optional and are stored with the session or stream. Run `python main.py --help` for the full list.
+
+To test the hardware without a database, use `python main.py /dev/ttyUSB0 --no-db`. Records are parsed and counted, then discarded.
+
 Use `--baud` to change the baud rate, `--stats-interval` to change how often stats are logged, and `-v` to log every non-CSI and dropped line.
+
+The uploader's database tests run only when `TEST_DATABASE_URL` points at a Postgres server where the user can create databases. Each run creates and drops its own temporary database.
 
 ## Receiver Output
 
